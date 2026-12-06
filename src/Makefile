@@ -1,32 +1,32 @@
 
 # QuickNotes SLICE-2 Makefile
+# Source files are kept in the project root.
 
-CXX := g++
+CXX ?= g++
 TARGET := quicknotes
 BUILD_DIR := build
 
-CXXFLAGS := -std=c++17 -Wall -Wextra -Wpedantic -O2
+CXXFLAGS ?= -std=c++17 -Wall -Wextra -Wpedantic -O2
 CPPFLAGS += -I.
 
 SOURCES := \
-    main.cpp \
-    NoteChange.cpp \
-    OfflineNoteStore.cpp \
-    ConnectivityMonitor.cpp
-
+	main.cpp \
+	NoteChange.cpp \
+	OfflineNoteStore.cpp \
+	ConnectivityMonitor.cpp
 OBJECTS := $(SOURCES:%.cpp=$(BUILD_DIR)/%.o)
 
+# Prefer pkg-config so libcurl's transitive dependencies are included.
 CURL_CFLAGS := $(shell pkg-config --cflags libcurl 2>/dev/null)
 CURL_LIBS := $(shell pkg-config --libs libcurl 2>/dev/null)
-
 ifeq ($(strip $(CURL_LIBS)),)
-    CURL_LIBS := -lcurl
+	CURL_LIBS := -lcurl
 endif
 
 CPPFLAGS += $(CURL_CFLAGS)
 LDLIBS += -lsqlite3 $(CURL_LIBS)
 
-.PHONY: all clean help
+.PHONY: all clean test help
 
 all: $(TARGET)
 
@@ -39,9 +39,19 @@ $(BUILD_DIR)/%.o: %.cpp | $(BUILD_DIR)
 $(BUILD_DIR):
 	mkdir -p $@
 
+# Tests exercise NoteChange and OfflineNoteStore. ConnectivityMonitor's
+# network probe is not tested here because it requires an HTTP test server.
+test: | $(BUILD_DIR)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) test_main.cpp \
+		NoteChange.cpp OfflineNoteStore.cpp \
+		-o $(BUILD_DIR)/quicknotes_tests -lsqlite3
+	./$(BUILD_DIR)/quicknotes_tests
+
 clean:
-	rm -rf $(BUILD_DIR) $(TARGET) $(TARGET).exe
+	rm -rf $(BUILD_DIR) $(TARGET) $(TARGET).exe quicknotes-test.db \
+		quicknotes-test.db-wal quicknotes-test.db-shm
 
 help:
-	@echo "make        Build QuickNotes"
+	@echo "make        Build the QuickNotes executable"
+	@echo "make test   Build and run the QuickNotes tests"
 	@echo "make clean  Remove generated files"
