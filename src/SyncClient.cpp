@@ -1,26 +1,23 @@
-
 #include "SyncClient.h"
 
+#include "NoteChange.h"
+
 #include <curl/curl.h>
+#include <iostream>
 #include <stdexcept>
 #include <string>
-#include <regex>
-#include <iostream>
 
 namespace {
 
-size_t receiveResponse(char* data, size_t size,
-                       size_t count, void* userData) {
+size_t receiveResponse(char* data, size_t size, size_t count, void* userData) {
     const size_t bytes = size * count;
     auto* response = static_cast<std::string*>(userData);
     response->append(data, bytes);
     return bytes;
 }
 
-// Escape strings before inserting them into JSON.
 std::string jsonEscape(const std::string& input) {
     std::string output;
-
     for (unsigned char c : input) {
         switch (c) {
             case '"':  output += "\\\""; break;
@@ -41,83 +38,40 @@ std::string jsonEscape(const std::string& input) {
                 }
         }
     }
-
     return output;
 }
 
-
-
-bool responseHasSuccessfulSync(
-    const std::string& response,
-    const std::string& changeId
-) {
-    const bool success =
-        response.find("\"success\": true") != std::string::npos ||
-        response.find("\"success\":true") != std::string::npos;
-
-    const bool synced =
-        response.find("\"status\": \"SYNCED\"") != std::string::npos ||
-        response.find("\"status\":\"SYNCED\"") != std::string::npos;
-
-    const bool alreadySynced =
-        response.find("\"status\": \"ALREADY_SYNCED\"") != std::string::npos ||
-        response.find("\"status\":\"ALREADY_SYNCED\"") != std::string::npos;
-
-    const bool hasReceipt =
-        response.find("\"server_received_at\"") != std::string::npos;
-
-    const std::string expectedId =
-        "\"change_id\": \"" + changeId + "\"";
-
-    const std::string expectedIdNoSpaces =
-        "\"change_id\":\"" + changeId + "\"";
-
-    const bool matchingId =
-        response.find(expectedId) != std::string::npos ||
-        response.find(expectedIdNoSpaces) != std::string::npos;
-
-    return success &&
-           (synced || alreadySynced) &&
-           hasReceipt &&
-           matchingId;
-}
-
-
-
 } // namespace
 
-SyncClient::SyncClient(std::string serverUrl,
-                       OfflineNoteStore& store)
-    : serverUrl_(std::move(serverUrl)),
-      store_(store) {
-
-    static const CURLcode initResult =
-        curl_global_init(CURL_GLOBAL_DEFAULT);
-
+SyncClient::SyncClient(std::string serverUrl, OfflineNoteStore& store)
+    : serverUrl_(std::move(serverUrl)), store_(store) {
+    static const CURLcode initResult = curl_global_init(CURL_GLOBAL_DEFAULT);
     if (initResult != CURLE_OK) {
         throw std::runtime_error("Could not initialize libcurl");
     }
 
-    // Remove trailing slashes.
     while (!serverUrl_.empty() && serverUrl_.back() == '/') {
         serverUrl_.pop_back();
     }
-
     if (serverUrl_.empty()) {
         throw std::invalid_argument("Server URL cannot be empty");
     }
 }
 
-bool SyncClient::syncNote(const NoteChange& note) {
-    CURL* curl = curl_easy_init();
+SyncAttemptResult SyncClient::syncNote(
+    const NoteChange& note,
+    const std::optional<std::string>& clientReconnectAt
+) {
+    SyncAttemptResult result;
+    result.changeId = note.changeId;
 
+    CURL* curl = curl_easy_init();
     if (!curl) {
         std::cerr << "Could not initialize HTTP request\n";
-        return false;
+        return result;
     }
 
     const std::string url = serverUrl_ + "/api/notes/sync";
-
     const std::string payload =
         "{"
         "\"change_id\":\"" + jsonEscape(note.changeId) + "\","
@@ -128,85 +82,116 @@ bool SyncClient::syncNote(const NoteChange& note) {
         "}";
 
     std::string response;
-
     struct curl_slist* headers = nullptr;
-    headers = curl_slist_append(
-        headers, "Content-Type: application/json");
+    headers = curl_slist_append(headers, "Content-Type: application/json");
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload.c_str());
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE,
-                     static_cast<long>(payload.size()));
-
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(payload.size()));
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, receiveResponse);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
-
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 2000L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 5000L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 
-    const CURLcode result = curl_easy_perform(curl);
-
+    const CURLcode curlResult = curl_easy_perform(curl);
     long httpStatus = 0;
-
-    if (result == CURLE_OK) {
+    if (curlResult == CURLE_OK) {
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpStatus);
     }
 
     curl_slist_free_all(headers);
     curl_easy_cleanup(curl);
 
-    if (result != CURLE_OK) {
-        std::cerr << "Sync request failed: "
-                  << curl_easy_strerror(result) << '\n';
-        return false;
+    result.clientAckAt = utcTimestamp();
+
+    if (curlResult != CURLE_OK) {
+        std::cerr << "Sync request failed: " << curl_easy_strerror(curlResult) << '\n';
+        return result;
     }
 
+    SyncAck ack;
     if ((httpStatus != 200 && httpStatus != 201) ||
-        !responseHasSuccessfulSync(response, note.changeId)) {
-
-        std::cerr << "Server rejected synchronization for "
-                  << note.changeId
+        !parseSyncAcknowledgement(response, note.changeId, ack)) {
+        std::cerr << "Server rejected synchronization for " << note.changeId
                   << " (HTTP " << httpStatus << ")\n";
-
-        return false;
+        return result;
     }
 
-    return true;
-}
+    result.success = true;
+    result.status = ack.status;
+    result.serverReceivedAt = ack.serverReceivedAt;
 
-int SyncClient::syncPending() {
-    const auto notes = store_.listPending();
-
-    if (notes.empty()) {
-        std::cout << "No pending notes to synchronize.\n";
-        return 0;
-    }
-
-    int synchronized = 0;
-
-    for (const auto& note : notes) {
-        std::cout << "Synchronizing note "
-                  << note.changeId << "...\n";
-
-        if (syncNote(note)) {
-            store_.markAcknowledged(note.changeId);
-
-            ++synchronized;
-
-            std::cout << "Successfully synchronized: "
-                      << note.changeId << '\n';
-        } else {
-            std::cout << "Note remains in local pending queue: "
-                      << note.changeId << '\n';
+    if (clientReconnectAt) {
+        result.latencyMs = syncLatencyMs(*clientReconnectAt, result.serverReceivedAt);
+        result.roundTripMs = roundTripMs(*clientReconnectAt, result.clientAckAt);
+        if (result.latencyMs) {
+            result.withinQa3Budget = meetsQa3Budget(*result.latencyMs);
+            store_.recordSyncResult(
+                note.changeId,
+                *clientReconnectAt,
+                result.serverReceivedAt,
+                result.clientAckAt,
+                *result.latencyMs,
+                result.roundTripMs.value_or(-1),
+                result.withinQa3Budget
+            );
         }
     }
 
-    std::cout << "Synchronization complete: "
-              << synchronized << "/" << notes.size()
-              << " notes synchronized.\n";
+    return result;
+}
 
+std::vector<SyncAttemptResult> SyncClient::syncPendingDetailed(
+    const std::optional<std::string>& clientReconnectAt
+) {
+    const auto notes = store_.listPending();
+    std::vector<SyncAttemptResult> results;
+
+    if (notes.empty()) {
+        std::cout << "No pending notes to synchronize.\n";
+        return results;
+    }
+
+    int synchronized = 0;
+    for (const auto& note : notes) {
+        std::cout << "Synchronizing note " << note.changeId << "...\n";
+        SyncAttemptResult outcome = syncNote(note, clientReconnectAt);
+        if (outcome.success) {
+            store_.markAcknowledged(note.changeId);
+            ++synchronized;
+            std::cout << "Successfully synchronized: " << note.changeId
+                      << " [" << outcome.status << "]\n";
+            if (outcome.latencyMs) {
+                std::cout << "  DB_Receive_Time: " << outcome.serverReceivedAt << '\n'
+                          << "  Client_Reconnect_Time: "
+                          << (clientReconnectAt ? *clientReconnectAt : "n/a") << '\n'
+                          << "  Client_Ack_Time: " << outcome.clientAckAt << '\n'
+                          << "  Sync latency (DB - reconnect): "
+                          << *outcome.latencyMs << " ms\n"
+                          << "  Round-trip (ack - reconnect): "
+                          << outcome.roundTripMs.value_or(-1) << " ms\n"
+                          << "  QA-3 <=10s: "
+                          << (outcome.withinQa3Budget ? "PASS" : "FAIL") << '\n';
+            }
+        } else {
+            std::cout << "Note remains in local pending queue: " << note.changeId << '\n';
+        }
+        results.push_back(std::move(outcome));
+    }
+
+    std::cout << "Synchronization complete: " << synchronized << "/" << notes.size()
+              << " notes synchronized.\n";
+    return results;
+}
+
+int SyncClient::syncPending(const std::optional<std::string>& clientReconnectAt) {
+    const auto results = syncPendingDetailed(clientReconnectAt);
+    int synchronized = 0;
+    for (const auto& result : results) {
+        if (result.success) ++synchronized;
+    }
     return synchronized;
 }

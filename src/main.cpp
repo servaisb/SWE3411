@@ -1,6 +1,7 @@
 #include "ConnectivityMonitor.h"
 #include "NoteChange.h"
 #include "OfflineNoteStore.h"
+#include "SyncClient.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -14,12 +15,17 @@ static std::string databasePath() {
 }
 
 static void usage() {
-    std::cout << "QuickNotes SLICE-2\n"
+    std::cout << "QuickNotes SLICE-3\n"
               << "Commands:\n"
               << "  quicknotes add <note-id> <note-content>\n"
               << "  quicknotes list\n"
               << "  quicknotes status\n"
-              << "  quicknotes watch <health-url> [poll-ms]\n";
+              << "  quicknotes sync <server-base-url>\n"
+              << "  quicknotes watch <health-url> [poll-ms]\n"
+              << "\n"
+              << "Examples:\n"
+              << "  quicknotes watch http://127.0.0.1:5000/api/health\n"
+              << "  quicknotes sync http://127.0.0.1:5000\n";
 }
 
 int main(int argc, char* argv[]) {
@@ -27,6 +33,7 @@ int main(int argc, char* argv[]) {
         if (argc < 2) { usage(); return 1; }
         const std::string command = argv[1];
         OfflineNoteStore store(databasePath());
+
         if (command == "add") {
             if (argc < 4) { usage(); return 1; }
             std::ostringstream content;
@@ -42,14 +49,22 @@ int main(int argc, char* argv[]) {
         } else if (command == "list") {
             const auto notes = store.listPending();
             if (notes.empty()) std::cout << "No pending note changes.\n";
-            for (const auto& note : notes)
+            for (const auto& note : notes) {
                 std::cout << note.changeId << " | note=" << note.noteId
                           << " | updated=" << note.updatedAt << " | " << note.content << '\n';
+            }
         } else if (command == "status") {
             const auto reconnect = store.lastReconnectTime();
             std::cout << "Pending local changes: " << store.pendingCount() << '\n'
-                      << "Last reconnect timestamp: " << (reconnect ? *reconnect : "Not recorded") << '\n'
+                      << "Recorded sync results: " << store.syncResultCount() << '\n'
+                      << "Last reconnect timestamp: "
+                      << (reconnect ? *reconnect : "Not recorded") << '\n'
                       << "Status: local pending state is separate from server synchronization status.\n";
+        } else if (command == "sync") {
+            if (argc < 3) { usage(); return 1; }
+            SyncClient client(argv[2], store);
+            const auto reconnect = store.lastReconnectTime();
+            client.syncPending(reconnect);
         } else if (command == "watch") {
             if (argc < 3) { usage(); return 1; }
             const int pollMs = argc >= 4 ? std::stoi(argv[3]) : 500;

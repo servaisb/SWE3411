@@ -46,6 +46,15 @@ OfflineNoteStore::OfflineNoteStore(const std::string& databasePath) {
     execute("CREATE TABLE IF NOT EXISTS connectivity_events ("
             "id INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT NOT NULL, "
             "observed_at TEXT NOT NULL, monotonic_nanos INTEGER NOT NULL);");
+    execute("CREATE TABLE IF NOT EXISTS sync_results ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "change_id TEXT NOT NULL, "
+            "client_reconnect_at TEXT NOT NULL, "
+            "server_received_at TEXT NOT NULL, "
+            "client_ack_at TEXT NOT NULL, "
+            "latency_ms INTEGER NOT NULL, "
+            "round_trip_ms INTEGER NOT NULL, "
+            "within_qa3_budget INTEGER NOT NULL);");
 }
 
 OfflineNoteStore::~OfflineNoteStore() {
@@ -119,4 +128,33 @@ void OfflineNoteStore::markAcknowledged(const std::string& changeId) {
     Statement statement(db_, "UPDATE pending_note_changes SET status='SYNCED' WHERE change_id=?;");
     bindText(db_, statement.get(), 1, changeId);
     check(sqlite3_step(statement.get()), db_, "mark acknowledged");
+}
+
+void OfflineNoteStore::recordSyncResult(const std::string& changeId,
+                                        const std::string& clientReconnectAt,
+                                        const std::string& serverReceivedAt,
+                                        const std::string& clientAckAt,
+                                        long long latencyMs,
+                                        long long roundTripMs,
+                                        bool withinBudget) {
+    Statement statement(db_,
+        "INSERT INTO sync_results("
+        "change_id, client_reconnect_at, server_received_at, client_ack_at, "
+        "latency_ms, round_trip_ms, within_qa3_budget) VALUES(?,?,?,?,?,?,?);");
+    auto* s = statement.get();
+    bindText(db_, s, 1, changeId);
+    bindText(db_, s, 2, clientReconnectAt);
+    bindText(db_, s, 3, serverReceivedAt);
+    bindText(db_, s, 4, clientAckAt);
+    check(sqlite3_bind_int64(s, 5, latencyMs), db_, "bind latency");
+    check(sqlite3_bind_int64(s, 6, roundTripMs), db_, "bind round trip");
+    check(sqlite3_bind_int(s, 7, withinBudget ? 1 : 0), db_, "bind budget flag");
+    check(sqlite3_step(s), db_, "record sync result");
+}
+
+int OfflineNoteStore::syncResultCount() const {
+    Statement statement(db_, "SELECT COUNT(*) FROM sync_results;");
+    const int rc = sqlite3_step(statement.get());
+    check(rc, db_, "count sync results");
+    return sqlite3_column_int(statement.get(), 0);
 }

@@ -1,5 +1,5 @@
 
-# QuickNotes SLICE-2 Makefile
+# QuickNotes SLICE-3 Makefile
 # Source files are kept in the project root.
 
 CXX ?= g++
@@ -14,7 +14,8 @@ SOURCES := \
 	NoteChange.cpp \
 	OfflineNoteStore.cpp \
 	ConnectivityMonitor.cpp \
-	SyncClient.cpp
+	SyncClient.cpp \
+	SyncMetrics.cpp
 OBJECTS := $(SOURCES:%.cpp=$(BUILD_DIR)/%.o)
 
 # Prefer pkg-config so libcurl's transitive dependencies are included.
@@ -40,11 +41,11 @@ $(BUILD_DIR)/%.o: %.cpp | $(BUILD_DIR)
 $(BUILD_DIR):
 	mkdir -p $@
 
-# Tests exercise NoteChange and OfflineNoteStore. ConnectivityMonitor's
-# network probe is not tested here because it requires an HTTP test server.
+# Unit tests cover offline store + SLICE-3 latency helpers.
+# Live HTTP reconnect flush requires the Slice-1 host and is exercised manually.
 test: | $(BUILD_DIR)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) test_main.cpp \
-		NoteChange.cpp OfflineNoteStore.cpp \
+		NoteChange.cpp OfflineNoteStore.cpp SyncMetrics.cpp \
 		-o $(BUILD_DIR)/quicknotes_tests -lsqlite3
 	./$(BUILD_DIR)/quicknotes_tests
 

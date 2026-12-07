@@ -1,5 +1,6 @@
 #include "NoteChange.h"
 #include "OfflineNoteStore.h"
+#include "SyncMetrics.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -46,7 +47,7 @@ int main() {
     const std::string dbPath = "quicknotes-test.db";
     removeDatabaseFiles(dbPath);
 
-    std::cout << "Running QuickNotes SLICE-2 tests...\n\n";
+    std::cout << "Running QuickNotes SLICE-2 + SLICE-3 tests...\n\n";
 
     test("NoteChange preserves supplied note ID and content", [] {
         const NoteChange note = NoteChange::create("note-123", "Test content");
@@ -158,6 +159,92 @@ int main() {
             }
             check(found, "note remains after reopening the SQLite database");
         }
+    });
+
+    // --- SLICE-3: acknowledgement parsing + QA-3 latency helpers ---
+
+    test("extractJsonStringField reads status and receipt fields", [] {
+        const std::string body =
+            "{\"success\": true, \"status\": \"SYNCED\", "
+            "\"change_id\": \"abc\", "
+            "\"server_received_at\": \"2026-01-01T10:00:01.250Z\"}";
+        const auto status = extractJsonStringField(body, "status");
+        const auto receipt = extractJsonStringField(body, "server_received_at");
+        check(status.has_value() && *status == "SYNCED", "status field parsed");
+        check(receipt.has_value() && *receipt == "2026-01-01T10:00:01.250Z",
+              "server_received_at field parsed");
+    });
+
+    test("parseSyncAcknowledgement accepts SYNCED INT-3 response", [] {
+        const std::string body =
+            "{\"success\":true,\"status\":\"SYNCED\","
+            "\"change_id\":\"chg-1\","
+            "\"server_received_at\":\"2026-01-01T10:00:01.000Z\"}";
+        SyncAck ack;
+        check(parseSyncAcknowledgement(body, "chg-1", ack), "SYNCED ack parses");
+        check(ack.success, "ack success flag is true");
+        check(ack.serverReceivedAt == "2026-01-01T10:00:01.000Z", "receipt preserved");
+    });
+
+    test("parseSyncAcknowledgement accepts ALREADY_SYNCED response", [] {
+        const std::string body =
+            "{\"success\": true, \"status\": \"ALREADY_SYNCED\", "
+            "\"change_id\": \"chg-2\", "
+            "\"server_received_at\": \"2026-01-01T10:00:02.000Z\"}";
+        SyncAck ack;
+        check(parseSyncAcknowledgement(body, "chg-2", ack), "ALREADY_SYNCED ack parses");
+        check(ack.status == "ALREADY_SYNCED", "status is ALREADY_SYNCED");
+    });
+
+    test("parseSyncAcknowledgement rejects mismatched change_id", [] {
+        const std::string body =
+            "{\"success\":true,\"status\":\"SYNCED\","
+            "\"change_id\":\"other\","
+            "\"server_received_at\":\"2026-01-01T10:00:01.000Z\"}";
+        SyncAck ack;
+        check(!parseSyncAcknowledgement(body, "expected", ack),
+              "mismatched change_id is rejected");
+    });
+
+    test("syncLatencyMs computes DB_Receive_Time - Client_Reconnect_Time", [] {
+        const auto latency = syncLatencyMs(
+            "2026-01-01T10:00:00.000Z",
+            "2026-01-01T10:00:02.500Z"
+        );
+        check(latency.has_value(), "latency is computed");
+        if (latency) check(*latency == 2500, "latency is 2500 ms");
+    });
+
+    test("roundTripMs computes Client_Ack_Time - Client_Reconnect_Time", [] {
+        const auto roundTrip = roundTripMs(
+            "2026-01-01T10:00:00.000Z",
+            "2026-01-01T10:00:03.000Z"
+        );
+        check(roundTrip.has_value(), "round trip is computed");
+        if (roundTrip) check(*roundTrip == 3000, "round trip is 3000 ms");
+    });
+
+    test("meetsQa3Budget enforces the <=10s requirement", [] {
+        check(meetsQa3Budget(0), "0 ms is within budget");
+        check(meetsQa3Budget(9999), "9999 ms is within budget");
+        check(meetsQa3Budget(10000), "10000 ms is within budget");
+        check(!meetsQa3Budget(10001), "10001 ms exceeds budget");
+        check(!meetsQa3Budget(-5), "negative latency fails budget check");
+    });
+
+    test("recordSyncResult stores QA-3 measurement evidence", [&] {
+        OfflineNoteStore store(dbPath);
+        const int before = store.syncResultCount();
+        store.recordSyncResult(
+            "chg-latency",
+            "2026-01-01T10:00:00.000Z",
+            "2026-01-01T10:00:01.250Z",
+            "2026-01-01T10:00:01.400Z",
+            1250,
+            1400,
+            true
+        );
+        check(store.syncResultCount() == before + 1, "sync result row is stored");
     });
 
     removeDatabaseFiles(dbPath);
