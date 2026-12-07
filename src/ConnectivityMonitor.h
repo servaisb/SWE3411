@@ -3,6 +3,7 @@
 #include "OfflineNoteStore.h"
 #include <atomic>
 #include <string>
+#include "SyncClient.h"
 
 class ConnectivityMonitor {
 public:
@@ -15,4 +16,5 @@ private:
     OfflineNoteStore& store_;
     int pollMs_;
     std::atomic<bool> running_{true};
+    SyncClient syncClient_;
 };

@@ -13,7 +13,8 @@ SOURCES := \
 	main.cpp \
 	NoteChange.cpp \
 	OfflineNoteStore.cpp \
-	ConnectivityMonitor.cpp
+	ConnectivityMonitor.cpp \
+	SyncClient.cpp
 OBJECTS := $(SOURCES:%.cpp=$(BUILD_DIR)/%.o)
 
 # Prefer pkg-config so libcurl's transitive dependencies are included.

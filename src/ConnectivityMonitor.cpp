@@ -15,9 +15,39 @@ long long monotonicNanos() {
 }
 }
 
-ConnectivityMonitor::ConnectivityMonitor(std::string healthUrl, OfflineNoteStore& store, int pollMs)
-    : healthUrl_(std::move(healthUrl)), store_(store), pollMs_(pollMs) {
-    if (pollMs_ <= 0) throw std::invalid_argument("poll interval must be greater than zero");
+std::string getServerBaseUrl(const std::string& healthUrl) {
+    const std::string suffix = "/api/health";
+
+    if (healthUrl.size() >= suffix.size() &&
+        healthUrl.compare(
+            healthUrl.size() - suffix.size(),
+            suffix.size(),
+            suffix
+        ) == 0) {
+        return healthUrl.substr(
+            0, healthUrl.size() - suffix.size()
+        );
+    }
+
+    throw std::invalid_argument(
+        "Health URL must end in /api/health"
+    );
+}
+
+ConnectivityMonitor::ConnectivityMonitor(
+    std::string healthUrl,
+    OfflineNoteStore& store,
+    int pollMs
+)
+    : healthUrl_(std::move(healthUrl)),
+      store_(store),
+      pollMs_(pollMs),
+      syncClient_(getServerBaseUrl(healthUrl_), store_) {
+
+    if (pollMs_ <= 0)
+        throw std::invalid_argument(
+            "poll interval must be greater than zero"
+        );
 }
 
 bool ConnectivityMonitor::probe() const {
@@ -50,9 +80,19 @@ void ConnectivityMonitor::run() {
                 initialized = true;
                 lastOnline = online;
                 store_.recordConnectivityEvent(online ? "ONLINE_AT_START" : "OFFLINE_AT_START", observedAt, tick);
+
+                if (online) {
+                    std::cout << "Server available. Starting synchronization...\n";
+                    syncClient_.syncPending();
+                }                
+
                 std::cout << (online ? "Online\n" : "Offline; local changes remain on this device\n");
             } else if (online && !lastOnline) {
                 store_.recordConnectivityEvent("RECONNECTED", observedAt, tick);
+
+                std::cout << "Connection restored. Synchronizing pending notes...\n";
+                syncClient_.syncPending();                
+
                 std::cout << "Reconnected at " << observedAt << " (pending changes: "
                           << store_.pendingCount() << ")\n";
             } else if (!online && lastOnline) {
