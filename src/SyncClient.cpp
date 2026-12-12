@@ -3,6 +3,8 @@
 #include "NoteChange.h"
 
 #include <curl/curl.h>
+#include <chrono>
+#include <iomanip>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -147,23 +149,52 @@ SyncAttemptResult SyncClient::syncNote(
 std::vector<SyncAttemptResult> SyncClient::syncPendingDetailed(
     const std::optional<std::string>& clientReconnectAt
 ) {
+    // Use UTC for readable timestamps and steady_clock for reliable elapsed time.
+    const auto syncStartedAt = std::chrono::steady_clock::now();
+    const std::string syncStartedUtc = utcTimestamp();
+
+    std::cout << "\n========== QUICKNOTES SYNCHRONIZATION ==========\n"
+              << "Synchronization started at: " << syncStartedUtc << " (UTC)\n";
+
     const auto notes = store_.listPending();
     std::vector<SyncAttemptResult> results;
 
     if (notes.empty()) {
-        std::cout << "No pending notes to synchronize.\n";
+        const auto totalMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - syncStartedAt).count();
+        std::cout << "No pending notes to synchronize.\n"
+                  << "Synchronization finished at: " << utcTimestamp() << " (UTC)\n"
+                  << "Total synchronization time: " << totalMs << " ms\n"
+                  << "================================================\n";
         return results;
     }
 
     int synchronized = 0;
+    std::size_t noteNumber = 0;
+
     for (const auto& note : notes) {
-        std::cout << "Synchronizing note " << note.changeId << "...\n";
+        ++noteNumber;
+        std::cout << "\n[" << noteNumber << "/" << notes.size()
+                  << "] Synchronizing note " << note.changeId << "...\n";
+
         SyncAttemptResult outcome = syncNote(note, clientReconnectAt);
+
+        // Measure from the beginning of the entire sync, not from the prior note.
+        const auto noteCompletedAt = std::chrono::steady_clock::now();
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            noteCompletedAt - syncStartedAt).count();
+        const std::string noteCompletedUtc = utcTimestamp();
+
         if (outcome.success) {
             store_.markAcknowledged(note.changeId);
             ++synchronized;
             std::cout << "Successfully synchronized: " << note.changeId
-                      << " [" << outcome.status << "]\n";
+                      << " [" << outcome.status << "]\n"
+                      << "  Note acknowledged at: " << noteCompletedUtc << " (UTC)\n"
+                      << "  Elapsed since synchronization started: "
+                      << elapsedMs << " ms ("
+                      << std::fixed << std::setprecision(3)
+                      << (elapsedMs / 1000.0) << " seconds)\n";
             if (outcome.latencyMs) {
                 std::cout << "  DB_Receive_Time: " << outcome.serverReceivedAt << '\n'
                           << "  Client_Reconnect_Time: "
@@ -177,13 +208,28 @@ std::vector<SyncAttemptResult> SyncClient::syncPendingDetailed(
                           << (outcome.withinQa3Budget ? "PASS" : "FAIL") << '\n';
             }
         } else {
-            std::cout << "Note remains in local pending queue: " << note.changeId << '\n';
+            std::cout << "Synchronization failed for note: " << note.changeId << '\n'
+                      << "  Attempt completed at: " << noteCompletedUtc << " (UTC)\n"
+                      << "  Elapsed since synchronization started: "
+                      << elapsedMs << " ms ("
+                      << std::fixed << std::setprecision(3)
+                      << (elapsedMs / 1000.0) << " seconds)\n"
+                      << "  Note remains in local pending queue.\n";
         }
         results.push_back(std::move(outcome));
     }
 
-    std::cout << "Synchronization complete: " << synchronized << "/" << notes.size()
-              << " notes synchronized.\n";
+    const auto syncFinishedAt = std::chrono::steady_clock::now();
+    const auto totalMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        syncFinishedAt - syncStartedAt).count();
+
+    std::cout << "\nSynchronization complete: " << synchronized << "/" << notes.size()
+              << " notes synchronized.\n"
+              << "Synchronization finished at: " << utcTimestamp() << " (UTC)\n"
+              << "Total synchronization time: " << totalMs << " ms ("
+              << std::fixed << std::setprecision(3)
+              << (totalMs / 1000.0) << " seconds)\n"
+              << "================================================\n";
     return results;
 }
 
